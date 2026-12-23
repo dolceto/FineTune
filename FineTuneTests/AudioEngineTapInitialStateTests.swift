@@ -121,6 +121,7 @@ final class StubProcessMonitor: AudioProcessMonitoring {
 @MainActor
 private struct Fixture {
     let engine: AudioEngine
+    let processMonitor: StubProcessMonitor
     let settings: SettingsManager
     let deviceMonitor: MockAudioDeviceMonitor
     let deviceVolume: MockDeviceVolumeProviding
@@ -189,6 +190,7 @@ private func makeFixture(
 
     return Fixture(
         engine: engine,
+        processMonitor: processMonitor,
         settings: settings,
         deviceMonitor: deviceMonitor,
         deviceVolume: mockVolume,
@@ -208,6 +210,40 @@ private final class TapBox {
 @Suite("AudioEngine.tapInitialState — first-sound fix (PR-1)")
 @MainActor
 struct AudioEngineTapInitialStateTests {
+
+    @Test("Keep the route when a new audio client joins or replaces a helper",
+          arguments: [[AudioObjectID(10), 20], [20]])
+    func audioClientChanged(_ ids: [AudioObjectID]) async throws {
+        let fix = makeFixture()
+        func report(_ objects: [AudioObjectID]) {
+            let app = AudioApp(id: fix.app.id, processObjectIDs: objects, name: fix.app.name,
+                               icon: fix.app.icon, bundleID: fix.app.bundleID, isHelperBacked: objects.contains(10))
+            fix.processMonitor.activeApps = [app]
+            fix.processMonitor.onAppsChanged?([app])
+        }
+
+        fix.settings.setDeviceRouting(for: fix.app.persistenceIdentifier, deviceUID: fix.device.uid)
+        fix.settings.setVolume(for: fix.app.persistenceIdentifier, to: 0.4)
+        fix.settings.setMute(for: fix.app.persistenceIdentifier, to: true)
+        report([10])
+        let original = try #require(fix.lastTap())
+        report(ids)
+        for _ in 0..<100 {
+            if fix.lastTap() !== original { break }
+            await Task.yield()
+        }
+
+        let replacement = try #require(fix.lastTap())
+        #expect(original.events.last == .invalidate)
+        #expect(replacement.app.processObjectIDs == ids)
+        #expect(replacement.currentDeviceUIDs == [fix.device.uid])
+        #expect(replacement.volume == original.volume)
+        #expect(replacement.isMuted)
+
+        report([20])
+        await Task.yield()
+        #expect(fix.lastTap() === replacement)
+    }
 
     // MARK: Single-knob derivation
 
